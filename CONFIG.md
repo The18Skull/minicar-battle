@@ -1,216 +1,79 @@
-# Параметры Config
+# Config Reference
 
-## 1) LiDAR
+Source of truth: `config.py`
 
-### `lidar_port: str = "/dev/ttyS0"`
-Порт, к которому подключён LD06.
-- **Когда менять:** если LiDAR висит на другом UART/USB.
-- **Признак ошибки:** нет сканов, `scan_ts` не обновляется, авто‑DISARM по timeout.
+This document only covers parameters that are currently used.
 
-### `lidar_baud: int = 230400`
-Скорость UART для LD06.
-- **Когда менять:** если вы используете другой LiDAR или изменили скорость в прошивке.
-- **Признак ошибки:** мусор/CRC fail, очень редкие или пустые сканы.
+## LiDAR
 
+- `lidar_port`, `lidar_baud`: LD06 serial port and baudrate
+- `lidar_span_deg`: angular span requested per `read_scan` call
+- `angle_offset_deg`: LiDAR-to-car heading offset
 
+## IMU
 
-## 2) IMU (ICM‑20948)
+- `imu_yaw_sign`: yaw sign correction (`1` or `-1`)
+- `imu_gyro_units`: `"auto" | "rad/s" | "deg/s"`
 
-### `imu_yaw_sign: int = 1`
-Знак yaw‑rate (gyro Z). Влияет на демпфирование руля.
-- **Допустимые значения:** `1` или `-1`.
-- **Калибровка:**
-  1) Поставьте машину на месте, **включите IMU**.
-  2) В UI посмотрите `yaw_rate`.
-  3) Резко поверните машину **влево** (против часовой стрелки).
-  4) Если `yaw_rate` **положительный** — оставьте `1`. Если **отрицательный** — поставьте `-1`.
+Note: runtime IMU dropout handling is currently exception-based, not `imu_timeout_s`-based.
 
-### `imu_gyro_units: str = "auto"`
-Единицы, в которых драйвер возвращает угловую скорость.
-- **Варианты:** `"auto"`, `"rad/s"`, `"deg/s"`.
-- **Рекомендация:** если не уверены — оставьте `"auto"` (считаем, что библиотека даёт рад/с).
-- **Калибровка:**
-  - Сравните наблюдаемое `yaw_rate` при ручном повороте на 90° за ~1 секунду.
-  - Если значение около **1.5–2.0** → это похоже на **rad/s** (оставить `auto`/`rad/s`).
-  - Если значение около **90** → это **deg/s** (поставить `deg/s`).
+## PCA9685 / Actuators
 
-## 3) PCA9685 / I2C
+- `pca9685_address`, `pca9685_freq_hz`
+- `esc_channel`, `servo_channel`
+- `servo_center_us`, `servo_left_us`, `servo_right_us`, `steer_sign`
+- `esc_neutral_us`, `esc_min_us`, `esc_max_us`, `esc_forward_sign`, `esc_neutral_pulse_s`
 
-### `pca9685_address: int = 0x40`
-Адрес I2C для PCA9685.
-- **Когда менять:** если перемычками изменили адрес платы.
+## Loops
 
-### `pca9685_freq_hz: int = 50`
-Частота PWM для серв и ESC.
-- **Рекомендация:** 50 Гц — стандарт для сервоприводов и большинства ESC.
-- **Когда менять:** если конкретный ESC/серво требует другую частоту (редко).
+- `control_hz`: main control loop frequency
+- `telemetry_hz`: telemetry/UI frequency
 
-### `servo_channel: int = 0`
-Канал PCA9685 для сервопривода.
+## Geometry and ROI
 
-### `esc_channel: int = 1`
-Канал PCA9685 для ESC.
+- `left_sector_deg`, `right_sector_deg`, `front_sector_deg`
+- `dist_min_m`, `dist_max_m`
+- `front_min_points`, `front_percentile`, `front_x_min_m`
 
-## 4) Сервопривод (руль)
+`front_x_min_m` controls how strictly points are considered "in front".
 
-### `servo_center_us: int = 1500`
-Нейтраль (руль прямо).
+## Front safety / behavior
 
-### `servo_left_us: int = 1000`
-Максимальный поворот влево.
+- `emergency_front_m`: hard stop threshold
+- `front_trigger_m`: threshold for front-based throttle penalty
+- `front_turn_steer`: helper coefficient for front-turn logic (if used by a specific mode)
+- `lidar_timeout_s`: stale LiDAR timeout used by `ai.py`
+- `imu_timeout_s`: currently not used directly in runtime logic
 
-### `servo_right_us: int = 2000`
-Максимальный поворот вправо.
+## Throttle shaping
 
-### `steer_sign: int = 1`
-Инверсия направления руля.
-- `1` — как есть, `-1` — инверсия.
+- `throttle_base`
+- `throttle_min`
+- `throttle_max`
+- `throttle_steer_penalty`
+- `throttle_curve_exp`
+- `throttle_front_penalty`
 
-**Калибровка руля (пошагово):**
-1) Выставьте `steer_sign = 1`.
-2) Задайте руль на 0 в UI (или в коде).
-3) Подберите `servo_center_us`, чтобы колёса были строго прямо.
-4) Подберите `servo_left_us` и `servo_right_us` так, чтобы:
-   - руль не упирался в мех. ограничители;
-   - угол был максимальным, но без перегруза.
-5) Если при попытке повернуть влево машина реально поворачивает вправо —
-   поменяйте `steer_sign` на `-1`.
+Runtime formula in `ai.py`:
 
-## 5) ESC (газ)
+- steer penalty: `- throttle_steer_penalty * abs(steer) ** throttle_curve_exp`
+- front penalty: `- throttle_front_penalty * factor(front_trigger_m, min_front)`
+- then clamp to `[throttle_min, throttle_max]`
 
-### `esc_forward_sign: int = -1`
-Инверсия направления газа.
-- Логический газ `+` = вперёд. Если физически вперёд получается при `-`, ставим `-1`.
+## UI / map
 
-### `esc_neutral_us: int = 1500`
-Нейтраль ESC.
+- `downsample_points`: LiDAR downsampling for visualization
 
-### `esc_min_us: int = 1000`
-Максимальный «реверс» (назад).
+## Quick tuning guide
 
-### `esc_max_us: int = 2000`
-Максимальный «вперёд».
+If the car slips/fails on snake sections:
 
-### `esc_neutral_pulse_s: float = 0.10`
-Длина нейтрального импульса при переходе на реверс.
+1. increase `throttle_steer_penalty` by `+0.02..0.05`
+2. optionally increase `throttle_curve_exp` by `+0.1..0.3`
+3. optionally increase `throttle_front_penalty` by `+0.02..0.05`
 
-**Калибровка ESC:**
-1) Сначала убедитесь, что `esc_forward_sign` соответствует реальному направлению.
-2) При выключенном ARM подберите `esc_neutral_us`, чтобы машина не ехала.
-3) Подберите `esc_min_us` и `esc_max_us` в пределах безопасного диапазона ESC.
-4) Если ESC требует обучения газу — выполните процедуру калибровки ESC отдельно,
-   а затем снова отстройте `neutral/min/max`.
+If the car is too slow:
 
-## 6) Частоты циклов
-
-### `control_hz: float = 30.0`
-Частота control loop. Важна для стабильности PID.
-- **Рекомендация:** 30 Гц (минимум) — ок для Raspberry Pi Zero 2 W.
-
-### `telemetry_hz: float = 15.0`
-Частота телеметрии на UI.
-- **Рекомендация:** 10–20 Гц, чтобы UI не мешал управлению.
-
-## 7) Сектора LiDAR (геометрия)
-
-### `angle_offset_deg: float = 90.0`
-Смещение угла LiDAR относительно направления машины (0° — вперёд).
-- Если LiDAR повернут **по часовой** на 90°, то `angle_offset_deg = 90` (как у вас).
-
-### `left_sector_deg: tuple = (50, 80)`
-### `right_sector_deg: tuple = (280, 310)`
-### `front_sector_deg: tuple = (330, 30)`
-Сектора (в градусах) для стен и фронта. Учитывают `angle_offset_deg`.
-
-**Калибровка секторов:**
-1) Смотрите в UI «облако» точек и оси (X вперёд, Y влево).
-2) Убедитесь, что **левый борт** попадает в `left_sector_deg`, правый — в `right_sector_deg`.
-3) `front_sector_deg` должен охватывать узкий сектор впереди для `min_front`.
-
-### `front_min_points: int = 4`
-Минимальное количество точек во фронт‑секторе, чтобы рассчитывать `min_front`.
-- Если точек меньше — `min_front = NaN` и аварийный стоп не сработает по фронту.
-
-### `front_percentile: float = 5.0`
-Перцентиль фронт‑точек для расчёта `min_front` (вместо абсолютного минимума).
-- Помогает отсеять одиночные шумовые точки.
-- 5% обычно даёт устойчивое значение.
-
-### `front_x_min_m: float = 0.25`
-Минимальный X для фронт‑сектора (отсекает боковые стены из фронта).
-
-## 8) Дистанционные фильтры
-
-### `dist_min_m: float = 0.10`
-Минимальная дистанция, меньше которой точки отбрасываются.
-
-### `dist_max_m: float = 4.00`
-Максимальная дистанция, дальше которой точки отбрасываются.
-
-**Калибровка:**
-- Уберите «слишком близкий» шум (обычно < 0.08–0.12 м).
-- Отсечь дальние шумы/отражения — обычно 3–4 м для LD06.
-
-## 9) Безопасность (front stop)
-
-### `emergency_front_m: float = 0.25`
-Порог для аварийной остановки при препятствии впереди.
-
-**Калибровка:**
-1) Поставьте машину перед стеной.
-2) Увеличивайте скорость и смотрите минимальную дистанцию останова.
-3) Подберите `emergency_front_m` с запасом (обычно 0.3–0.5 м).
-
-### `front_trigger_m: float = 1.60`
-Порог включения фронт‑триггера (используется для снижения газа при близком препятствии).
-
-### `front_turn_steer: float = 0.95`
-Фиксированная величина руля для поворотного режима (0..1).
-
-## 10) Throttle (газ)
-
-### `throttle_base: float = 0.10`
-Базовая скорость в wall‑follow.
-
-### `throttle_min: float = 0.075`
-Минимальный газ при корректных стенах.
-
-### `throttle_max: float = 0.20`
-Максимальный газ.
-
-### `throttle_steer_penalty: float = 0.12`
-Штраф газа за величину руля: `t -= penalty * abs(steer)`.
-
-### `throttle_curve_exp: float = 1.5`
-Нелинейность штрафа: 1.0 = линейно, 2.0 = квадратично.
-
-### `throttle_front_penalty: float = 0.08`
-Дополнительное снижение газа при приближении фронта.
-
-**Калибровка газа:**
-1) Определите минимальный газ, при котором машина трогается.
-2) Поставьте его как `throttle_min`.
-3) `throttle_base` чуть выше минимального.
-4) `throttle_max` — по безопасной максимальной скорости.
-5) Штраф `throttle_steer_penalty` увеличивайте, если на поворотах срывает.
-
-## 11) Карта/Trail
-
-**Важно:** след хранится на стороне **UI**, а не на сервере.  
-Длина trail задаётся в `web/static/app.js`.
-
-### `downsample_points: int = 180`
-Сколько точек оставлять в каждом скане для UI.
-
-## 12) Таймауты датчиков
-
-### `lidar_timeout_s: float = 0.6`
-Если скан старше этого значения — авто‑DISARM.
-
-### `imu_timeout_s: float = 1.0`
-Если IMU данные старые — yaw‑rate = 0 (IMU считается отключённым).
-
-## Практические советы
-
-- **Самое важное при старте:** `servo_center_us`, `esc_neutral_us`, `esc_forward_sign`, `steer_sign`, `angle_offset_deg`.
-- **Если не успевает войти в поворот:** уменьшить `throttle_base`/`throttle_max`.
+1. increase `throttle_max` by `+0.02`
+2. optionally increase `throttle_base` by `+0.01`
+3. validate stability after each change

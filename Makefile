@@ -1,4 +1,4 @@
-ADDRESS ?= 172.20.10.8
+ADDRESS ?= 10.98.196.194
 REMOTE_DIR ?= /home/pi/refactor3
 PYTHON ?= python
 VENV_ACTIVATE ?= .venv/bin/activate

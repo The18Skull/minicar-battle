@@ -1,3 +1,4 @@
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -99,12 +100,12 @@ def main() -> int:
 
     pred_steer = []
     pred_throttle = []
-    prev_scan = None
+    prev_scans = deque(maxlen=model.prev_count)
     for scan, imu, imu_agg, ctrl_agg in zip(scans, imus, imu_aggs, ctrl_aggs):
         if model.feature_mode == "join":
             steer, thr = model.predict_with_join(scan, imu_agg, None)
         elif model.feature_mode == "prev":
-            steer, thr = model.predict_with_context(scan, prev_scan, imu)
+            steer, thr = model.predict_with_context(scan, imu, prev_scans=prev_scans)
             if count_roi_points(
                 scan,
                 roi_min_deg=model.roi_min_deg,
@@ -112,9 +113,9 @@ def main() -> int:
                 dist_min_m=model.dist_min_m,
                 dist_max_m=model.dist_max_m,
             ) > 0:
-                prev_scan = scan
+                prev_scans.appendleft(scan)
         else:
-            steer, thr = model.predict_with_context(scan, None, imu)
+            steer, thr = model.predict_with_context(scan, imu)
         pred_steer.append(steer)
         pred_throttle.append(thr)
 

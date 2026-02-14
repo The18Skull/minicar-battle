@@ -49,7 +49,7 @@ class Config:
     dist_max_m: float = 4.00
     front_min_points: int = 4
     front_percentile: float = 5.0
-    front_x_min_m: float = 0.25
+    front_x_min_m: float = 0.18
 
     # ===== Front/turn behavior =====
     emergency_front_m: float = 0.25
@@ -59,10 +59,10 @@ class Config:
     # ===== Throttle settings =====
     throttle_base: float = 0.14
     throttle_min: float = 0.075
-    throttle_max: float = 0.30
-    throttle_steer_penalty: float = 0.08  # throttle -= penalty*abs(steer)
-    throttle_curve_exp: float = 1.5
-    throttle_front_penalty: float = 0.05
+    throttle_max: float = 0.32
+    throttle_steer_penalty: float = 0.20  # throttle -= penalty*abs(steer)
+    throttle_curve_exp: float = 1.8
+    throttle_front_penalty: float = 0.18
 
     # ===== Map/trail =====
     downsample_points: int = 180

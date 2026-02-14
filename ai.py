@@ -1,3 +1,4 @@
+from collections import deque
 import math
 from pathlib import Path
 import sys
@@ -101,7 +102,7 @@ def main() -> int:
 
     window_s = 0.12
     imu_rows = []
-    prev_scan = None
+    prev_scans = deque(maxlen=model.prev_count)
 
     n = 0
     try:
@@ -132,7 +133,7 @@ def main() -> int:
                 if model.feature_mode == "join":
                     steer, thr_pred = model.predict_with_join(scan, imu_agg, None)
                 elif model.feature_mode == "prev":
-                    steer, thr_pred = model.predict_with_context(scan, prev_scan, imu_data)
+                    steer, thr_pred = model.predict_with_context(scan, imu_data, prev_scans=prev_scans)
                     if count_roi_points(
                         scan,
                         roi_min_deg=model.roi_min_deg,
@@ -140,9 +141,9 @@ def main() -> int:
                         dist_min_m=model.dist_min_m,
                         dist_max_m=model.dist_max_m,
                     ) >= model.min_points:
-                        prev_scan = scan
+                        prev_scans.appendleft(scan)
                 else:
-                    steer, thr_pred = model.predict_with_context(scan, None, imu_data)
+                    steer, thr_pred = model.predict_with_context(scan, imu_data)
 
                 min_front = _min_front(scan, cfg)
                 if not math.isnan(min_front) and min_front < cfg.emergency_front_m:

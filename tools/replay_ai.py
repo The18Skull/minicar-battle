@@ -1,4 +1,5 @@
 import argparse
+from collections import deque
 import json
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def _agg_imu(rows: list[dict]) -> dict | None:
 def _predict_debug_style(model: AiModel, rows: list[dict]) -> tuple[list[float], list[float | None]]:
     pred_steer: list[float] = []
     pred_thr: list[float | None] = []
-    prev_scan = None
+    prev_scans = deque(maxlen=model.prev_count)
     for row in rows:
         scan = row.get("scan") or []
         imu = row.get("imu")
@@ -49,7 +50,7 @@ def _predict_debug_style(model: AiModel, rows: list[dict]) -> tuple[list[float],
         if model.feature_mode == "join":
             steer, thr = model.predict_with_join(scan, imu_agg, None)
         elif model.feature_mode == "prev":
-            steer, thr = model.predict_with_context(scan, prev_scan, imu)
+            steer, thr = model.predict_with_context(scan, imu, prev_scans=prev_scans)
             if count_roi_points(
                 scan,
                 roi_min_deg=model.roi_min_deg,
@@ -57,9 +58,9 @@ def _predict_debug_style(model: AiModel, rows: list[dict]) -> tuple[list[float],
                 dist_min_m=model.dist_min_m,
                 dist_max_m=model.dist_max_m,
             ) >= model.min_points:
-                prev_scan = scan
+                prev_scans.appendleft(scan)
         else:
-            steer, thr = model.predict_with_context(scan, None, imu)
+            steer, thr = model.predict_with_context(scan, imu)
         pred_steer.append(steer)
         pred_thr.append(thr)
     return pred_steer, pred_thr
@@ -72,7 +73,7 @@ def _predict_runtime_style(
 ) -> tuple[list[float], list[float | None]]:
     pred_steer: list[float] = []
     pred_thr: list[float | None] = []
-    prev_scan = None
+    prev_scans = deque(maxlen=model.prev_count)
     imu_rows: list[dict] = []
 
     for row in rows:
@@ -90,7 +91,7 @@ def _predict_runtime_style(
                 imu_agg = _agg_imu(imu_rows)
             steer, thr = model.predict_with_join(scan, imu_agg, None)
         elif model.feature_mode == "prev":
-            steer, thr = model.predict_with_context(scan, prev_scan, imu)
+            steer, thr = model.predict_with_context(scan, imu, prev_scans=prev_scans)
             if count_roi_points(
                 scan,
                 roi_min_deg=model.roi_min_deg,
@@ -98,9 +99,9 @@ def _predict_runtime_style(
                 dist_min_m=model.dist_min_m,
                 dist_max_m=model.dist_max_m,
             ) >= model.min_points:
-                prev_scan = scan
+                prev_scans.appendleft(scan)
         else:
-            steer, thr = model.predict_with_context(scan, None, imu)
+            steer, thr = model.predict_with_context(scan, imu)
 
         pred_steer.append(steer)
         pred_thr.append(thr)

@@ -7,7 +7,8 @@ def build_features_mode(
     mode: str,
     *,
     scan,
-    prev_scan=None,
+    prev_scans=None,
+    prev_count: int = 2,
     imu=None,
     imu_agg=None,
     ctrl_agg=None,
@@ -27,15 +28,18 @@ def build_features_mode(
             dist_max_m=dist_max_m,
         )
     if mode == "prev":
+        if prev_scans is None:
+            prev_scans = []
         return build_features(
             scan,
-            prev_scan,
+            prev_scans,
             imu,
             roi_min_deg=roi_min_deg,
             roi_max_deg=roi_max_deg,
             bins=bins,
             dist_min_m=dist_min_m,
             dist_max_m=dist_max_m,
+            prev_count=prev_count,
         )
     if mode == "join":
         return build_features_join(

@@ -1,202 +1,120 @@
-# AI Driving Overview
+# AI Pipeline
 
-This document describes the AI-based driving pipeline used in this repo:
-data logging → feature extraction → training → inference on the car → debug UI.
-All abbreviations are expanded at least once.
+## 1) Logging and Dataset
 
-## 1) Data Logging (Ground Truth)
+Two data collection options:
 
-We log one JSON object per line (JSONL). Each line is a single frame.
+- `tools/drive_logger.py`: single JSONL stream (`scan`, `steer`, `throttle`, optional `imu`)
+- `tools/drive_logger_parallel.py`: three independent streams:
+  - `*.lidar.jsonl`
+  - `*.imu.jsonl`
+  - `*.ctrl.jsonl`
 
-Typical fields:
-- `scan`: LiDAR scan in polar form: `[(angle_deg, dist_m), ...]`
-- `steer`: steering command (normalized, -1..1)
-- `throttle`: throttle command (normalized)
-- `steer_us`, `esc_us`: actuator signals in microseconds
-- `t`: timestamp (seconds)
-- `imu` (optional): inertial data (yaw rate, accel magnitude)
+Parallel logs are aligned with:
 
-The tool `tools/drive_logger.py` merges:
-- LiDAR data
-- gamepad commands
-- optional IMU
+- `tools/join_logs.py` → `drive_join.jsonl` containing:
+  - `scan`
+  - `imu_agg`
+  - `ctrl_agg`
+  - target labels `steer`, `throttle` (via `--ctrl-target`, usually `median`)
 
-These logs are the ground truth used for supervised learning.
+`train_from_records.sh` automates join + train.
 
-We also support parallel logging:
-- `tools/drive_logger_parallel.py` writes **three** JSONL streams:
-  - `*.lidar.jsonl`, `*.imu.jsonl`, `*.ctrl.jsonl`
-- `tools/join_logs.py` merges them back into a single `drive_join.jsonl`
-  with `imu_agg` and `ctrl_agg` (aggregated windows aligned to each scan).
+## 2) Feature Modes
 
-## 2) Feature Extraction (ai/features.py)
+`ai.train` supports `--feature-mode auto|scan|prev|join`.
 
-We keep the model small for Raspberry Pi Zero 2 W, so we feed it a compact
-vector instead of raw scans.
+- `scan`:
+  - current scan bins only
 
-Steps:
-1. **ROI (Region of Interest)**: use only the forward-facing angular window.
-2. **Binning**: split ROI into `N` angular bins (e.g., 60).
-3. **Distance per bin**: take a representative distance (usually minimum).
-4. **Normalize**: z‑score using `x_mean/x_std` from training.
+- `prev`:
+  - current scan + previous `N` scans (`--prev-count`)
+  - plus IMU (`yaw_rate`, `accel_mag`)
 
-Result: a fixed-size vector `[d0, d1, ..., dN-1]` per frame.
+- `join`:
+  - current scan + `imu_agg`
+  - `ctrl_agg` is intentionally **not used** as model input (removed to avoid unstable feedback behavior)
 
-### Feature modes
-We support three input modes, selected by `feature_mode` in `stats.json`:
+## 3) Model
 
-1. **scan**: current scan bins only
-2. **prev**: current + previous scan bins + IMU (`yaw_rate`, `accel_mag`)
-3. **join**: current scan bins + aggregated IMU + aggregated CTRL
+File: `ai/train.py`
 
-The join mode uses:
-- `imu_agg`: mean/min/max of yaw rate and accel magnitude, plus count
-- `ctrl_agg`: last/mean steer/throttle, plus count
+MLP architecture:
 
-## 3) Training Target
+- `Linear(input_dim -> 64) + ReLU`
+- `Linear(64 -> 32) + ReLU`
+- `Linear(32 -> out_dim) + Tanh`
 
-We support two modes:
+Output modes:
 
-**A) Steer‑only model**
+- `out_dim=1`: steer-only
+- `out_dim=2`: steer + throttle
 
-- Input: binned scan vector
-- Output: `steer` in range `[-1..1]`
+Loss:
 
-Throttle is rule-based (safety and stability):
+- `MSE` (Mean Squared Error)
 
-```
-throttle = throttle_base
-          - penalty * |steer|^exp
-          - front_penalty (if obstacle is close)
-clamp(throttle_min, throttle_max)
-```
+Saved artifacts:
 
-This hybrid approach keeps speed safe and predictable.
+- `model.onnx`
+- `stats.json` (`feature_mode`, `prev_count`, normalization stats, etc.)
 
-**B) Steer+Throttle model**
+## 4) Runtime Inference (`ai.py`)
 
-- Input: binned scan vector
-- Output: `[steer, throttle]` in range `[-1..1]`
-- Throttle target uses `throttle` (what was sent to ESC).
+Run:
 
-Both models are trained from the same JSONL; we filter out frames with too
-few valid ROI points (`min_points`).
+- `python ai.py` (uses `ai_out`)
+- `python ai.py <model_dir>`
 
-## 4) Model Architecture (ai/train.py)
+Runtime flow:
 
-The model is a small **MLP (Multi‑Layer Perceptron)**. It is a plain stack of
-fully-connected layers with fast non-linearities. This keeps inference cheap
-while still learning smooth steering.
-
-```
-Input:  N bins
-Layer1: Linear(N -> 64) + ReLU
-Layer2: Linear(64 -> 64) + ReLU
-Output: Linear(64 -> out_dim) + tanh
-```
-
-Notes:
-- **ReLU (Rectified Linear Unit)** is a fast nonlinearity.
-- **tanh** keeps output in `[-1..1]` to match steering range.
-- Small size keeps inference fast on the Pi.
-
-### Detailed layer math
-
-Let `x` be the input vector of size `N` (bins). Then:
-
-```
-h1 = ReLU(W1 * x + b1)   # W1 shape: [64, N]
-h2 = ReLU(W2 * h1 + b2)  # W2 shape: [64, 64]
-o  = W3 * h2 + b3        # W3 shape: [out_dim, 64]
-out = tanh(o)            # out_dim=1 or 2
-```
-
-All weights (`W*`) and biases (`b*`) are learned during training.
-
-### Why this size
-
-- 2 hidden layers gives enough capacity for smooth curves
-  (a single layer often underfits).
-- 64 units is a sweet spot: small enough for Pi Zero,
-  large enough to capture left/right wall patterns.
-- No convolutions or attention: they are heavier and unnecessary here.
-
-### Output range and stability
-
-We clamp the final output using `tanh`, so the model cannot exceed the allowed
-steer range. This helps prevent unsafe spikes even when the input is noisy.
-
-## 5) Loss Function
-
-We use **MSE (Mean Squared Error)**:
-
-```
-loss = mean((pred - gt)^2)
-```
-
-This is stable and works well for smooth steering signals.
-
-## 6) Outputs (ai_out/)
-
-After training:
-
-- `model.onnx`: model in **ONNX (Open Neural Network eXchange)** format
-- `stats.json`: metadata (bins, distance limits, normalizers)
-- includes `out_dim` and `min_points`
-
-These are used directly by runtime inference.
-
-## 7) Inference on the Car (ai.py)
-
-Runtime steps:
-1. Read LiDAR scan
-2. Build features based on `feature_mode`
-3. Run ONNX model → `steer` or `[steer, throttle]`
-4. If model is steer‑only → compute throttle via rules
-5. If model is 2‑output → scale and apply the same safety modifiers:
-   - steering penalty
-   - front obstacle penalty
-   - clamp to `[throttle_min, throttle_max]`
-6. Convert to microseconds and send to actuators
+1. read LiDAR scan
+2. assemble features based on `feature_mode` from `stats.json`
+3. run ONNX inference
+4. apply throttle/safety modifiers
+5. send commands to actuators
 
 Safety:
-- Emergency stop if `min_front` is too small
-- Timeout if LiDAR data is stale
-- Always starts DISARMED (safety-first)
 
-## 8) Debugging (ai_debug.py)
+- stale/empty scan (`lidar_timeout_s`) → safe stop (`steer=0`, `throttle=0`)
+- emergency stop by `emergency_front_m`
 
-`ai_debug.py` replays JSONL frames and shows:
-- scan points
-- predicted steering direction
-- logged steering/throttle
+## 5) Validation and Debug
 
-It supports all feature modes (scan/prev/join) and reads JSONL directly.
-The UI uses `ScanViewerBase` (Tkinter), so it stays lightweight and fast.
+- `ai_debug.py`: visual replay + prediction overlay
+- `tools/replay_ai.py`: numeric debug-vs-runtime consistency check
 
-## 9) Practical Notes
+For joined logs:
 
-### Dataset Size
-More data improves robustness. Variety matters:
-- multiple laps
-- different speeds
-- slightly different lines
+- `replay_ai` uses `imu_agg` when available.
 
-### Generalization
-The model learns *your* driving style on *this* track.
-If the track layout changes (or direction reverses), collect new data.
+## 6) Training Script
 
-### Stability
-Rule-based throttle keeps speed safe even if steering jitters.
-If you later add throttle prediction, keep a safety clamp.
+`train_from_records.sh` supports:
 
-## 10) Abbreviations
+- `FEATURE_MODE=auto|scan|prev|join`
+- `PREV_COUNT=<N>`
+- `WINDOW`, `CTRL_LAG`, `EPOCHS`, `OUT_STEER`, `OUT_DUAL`, etc.
 
-- **AI**: Artificial Intelligence
-- **ROI**: Region of Interest
-- **MLP**: Multi‑Layer Perceptron
-- **ReLU**: Rectified Linear Unit
-- **MSE**: Mean Squared Error
-- **ONNX**: Open Neural Network eXchange
-- **UI**: User Interface
-- **IMU**: Inertial Measurement Unit
+Example:
+
+```bash
+FEATURE_MODE=prev PREV_COUNT=3 ./train_from_records.sh records3
+```
+
+## 7) Practical Notes
+
+- Current `join` stability relies on removing `ctrl_agg` from model input.
+- For high-speed snake sections:
+  - increase `prev_count`
+  - collect more data at target speed
+  - tune throttle penalties in `config.py`
+
+## Abbreviations
+
+- AI: Artificial Intelligence
+- ROI: Region of Interest
+- IMU: Inertial Measurement Unit
+- MLP: Multi-Layer Perceptron
+- ONNX: Open Neural Network Exchange
+- MSE: Mean Squared Error

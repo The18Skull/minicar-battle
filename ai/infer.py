@@ -17,6 +17,7 @@ class AiModel:
         self.dist_min_m = stats["dist_min_m"]
         self.dist_max_m = stats["dist_max_m"]
         self.min_points = int(stats.get("min_points", 1))
+        self.prev_count = int(stats.get("prev_count", 2))
         self.out_dim = int(stats.get("out_dim", 1))
         self.feature_mode = stats.get("feature_mode", "scan")
         self.x_mean = stats["x_mean"]
@@ -26,15 +27,18 @@ class AiModel:
         self,
         scan,
         *,
-        prev_scan=None,
+        prev_scans=None,
         imu=None,
         imu_agg=None,
         ctrl_agg=None,
     ):
+        if prev_scans is None:
+            prev_scans = []
         x = build_features_mode(
             self.feature_mode,
             scan=scan,
-            prev_scan=prev_scan,
+            prev_scans=prev_scans,
+            prev_count=self.prev_count,
             imu=imu,
             imu_agg=imu_agg,
             ctrl_agg=ctrl_agg,
@@ -56,8 +60,12 @@ class AiModel:
             return float(out[0]), None
         return float(out[0]), float(out[1])
 
-    def predict_with_context(self, scan, prev_scan, imu):
-        return self.predict(scan, prev_scan=prev_scan, imu=imu)
+    def predict_with_context(self, scan, imu, prev_scans=None):
+        return self.predict(
+            scan,
+            prev_scans=prev_scans,
+            imu=imu,
+        )
 
     def predict_with_join(self, scan, imu_agg, ctrl_agg):
         return self.predict(scan, imu_agg=imu_agg, ctrl_agg=ctrl_agg)

@@ -1,4 +1,5 @@
 import argparse
+from collections import deque
 import json
 from pathlib import Path
 import random
@@ -31,11 +32,13 @@ def _build_dataset(
     dist_min_m,
     dist_max_m,
     min_points,
+    prev_count,
     out_dim,
+    feature_mode,
 ):
     xs = []
     ys = []
-    prev_front_scan = None
+    prev_front_scans = deque(maxlen=max(0, prev_count))
     mode_counts = {"scan": 0, "prev": 0, "join": 0}
 
     for row in rows:
@@ -50,7 +53,7 @@ def _build_dataset(
             dist_min_m=dist_min_m,
             dist_max_m=dist_max_m,
         )
-        if curr_points < min_points and prev_front_scan is None:
+        if curr_points < min_points and not prev_front_scans:
             continue
 
         steer = row.get("steer")
@@ -66,19 +69,34 @@ def _build_dataset(
             y = [float(steer), float(thr)]
 
         mode = "scan"
-        imu_agg = ctrl_agg = None
-        if row.get("imu_agg") or row.get("ctrl_agg"):
+        imu = row.get("imu")
+        imu_agg = row.get("imu_agg")
+        ctrl_agg = row.get("ctrl_agg")
+
+        if feature_mode == "auto":
+            if imu_agg is not None or ctrl_agg is not None:
+                mode = "join"
+            elif imu is not None:
+                mode = "prev"
+        elif feature_mode == "join":
             mode = "join"
-            imu_agg = row.get("imu_agg")
-            ctrl_agg = row.get("ctrl_agg")
-        elif row.get("imu"):
+        elif feature_mode == "prev":
             mode = "prev"
+            # Allow training prev from joined logs produced by drive_logger_parallel + join_logs.
+            if imu is None and imu_agg is not None:
+                imu = {
+                    "yaw_rate": float(imu_agg.get("yaw_rate_mean", 0.0)),
+                    "accel_mag": float(imu_agg.get("accel_mag_mean", 0.0)),
+                }
+        else:
+            mode = "scan"
 
         x = build_features_mode(
             mode,
             scan=scan,
-            prev_scan=prev_front_scan,
-            imu=row.get("imu"),
+            prev_scans=prev_front_scans,
+            prev_count=prev_count,
+            imu=imu,
             imu_agg=imu_agg,
             ctrl_agg=ctrl_agg,
             roi_min_deg=roi_min_deg,
@@ -91,18 +109,19 @@ def _build_dataset(
         ys.append(y)
         mode_counts[mode] += 1
         if curr_points >= min_points:
-            prev_front_scan = scan
+            prev_front_scans.appendleft(scan)
     if not xs:
         raise RuntimeError("No valid samples in dataset.")
 
     x = np.asarray(xs, dtype=np.float32)
     y = np.asarray(ys, dtype=np.float32)
-    if mode_counts["join"] > 0:
-        feature_mode = "join"
-    elif mode_counts["prev"] > 0:
-        feature_mode = "prev"
-    else:
-        feature_mode = "scan"
+    if feature_mode == "auto":
+        if mode_counts["join"] > 0:
+            feature_mode = "join"
+        elif mode_counts["prev"] > 0:
+            feature_mode = "prev"
+        else:
+            feature_mode = "scan"
     return x, y, feature_mode
 
 
@@ -127,6 +146,13 @@ def main() -> int:
     parser.add_argument("--dist-min", type=float, default=0.2, help="Min distance (m)")
     parser.add_argument("--dist-max", type=float, default=4.0, help="Max distance (m)")
     parser.add_argument("--min-points", type=int, default=5, help="Min ROI points per scan")
+    parser.add_argument("--prev-count", type=int, default=2, help="Number of previous scans used in prev mode")
+    parser.add_argument(
+        "--feature-mode",
+        choices=["auto", "scan", "prev", "join"],
+        default="auto",
+        help="Force feature mode instead of auto-detection",
+    )
     parser.add_argument("--out-dim", type=int, choices=[1, 2], default=1, help="1=steer, 2=steer+throttle")
     parser.add_argument("--epochs", type=int, default=20, help="Training epochs")
     parser.add_argument("--batch", type=int, default=128, help="Batch size")
@@ -147,7 +173,9 @@ def main() -> int:
         dist_min_m=args.dist_min,
         dist_max_m=args.dist_max,
         min_points=args.min_points,
+        prev_count=args.prev_count,
         out_dim=args.out_dim,
+        feature_mode=args.feature_mode,
     )
 
     idx = np.arange(len(x))
@@ -197,6 +225,7 @@ def main() -> int:
         "dist_min_m": args.dist_min,
         "dist_max_m": args.dist_max,
         "min_points": args.min_points,
+        "prev_count": args.prev_count,
         "out_dim": args.out_dim,
         "feature_mode": feature_mode,
         "x_mean": x_mean.tolist(),

@@ -8,6 +8,8 @@ set -euo pipefail
 #   PYTHON=python3
 #   WINDOW=0.18
 #   CTRL_LAG=0.05
+#   FEATURE_MODE=auto      # auto | scan | prev | join
+#   PREV_COUNT=2           # used in prev mode
 #   EPOCHS=30
 #   OUT_STEER=ai_out_s1
 #   OUT_DUAL=ai_out_s2
@@ -18,6 +20,8 @@ RECORDS_DIR="${1:-records2}"
 PYTHON="${PYTHON:-python3}"
 WINDOW="${WINDOW:-0.18}"
 CTRL_LAG="${CTRL_LAG:-0.05}"
+FEATURE_MODE="${FEATURE_MODE:-join}"
+PREV_COUNT="${PREV_COUNT:-2}"
 EPOCHS="${EPOCHS:-30}"
 OUT_STEER="${OUT_STEER:-ai_out_s1}"
 OUT_DUAL="${OUT_DUAL:-ai_out_s2}"
@@ -71,9 +75,9 @@ echo "dataset report"
 "$PYTHON" -m tools.dataset_report "$DATASET_PATH"
 
 echo "train steer-only -> $OUT_STEER"
-"$PYTHON" -m ai.train "$DATASET_PATH" --out "$OUT_STEER" --out-dim 1 --epochs "$EPOCHS"
+"$PYTHON" -m ai.train "$DATASET_PATH" --out "$OUT_STEER" --out-dim 1 --epochs "$EPOCHS" --feature-mode "$FEATURE_MODE" --prev-count "$PREV_COUNT"
 
 echo "train steer+throttle -> $OUT_DUAL"
-"$PYTHON" -m ai.train "$DATASET_PATH" --out "$OUT_DUAL" --out-dim 2 --epochs "$EPOCHS"
+"$PYTHON" -m ai.train "$DATASET_PATH" --out "$OUT_DUAL" --out-dim 2 --epochs "$EPOCHS" --feature-mode "$FEATURE_MODE" --prev-count "$PREV_COUNT"
 
 echo "done"
